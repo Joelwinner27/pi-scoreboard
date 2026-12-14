@@ -1394,6 +1394,7 @@ async function loadSummary() {
     if (id !== detailId) return;           // user moved on while this was loading
     summary = d;
     renderDetail();
+    loadWpHistory();      // a finished game's chart can now stop at the last play
   } catch (e) { console.warn('summary failed', e); }
 }
 
@@ -1689,15 +1690,49 @@ async function loadWpHistory() {
   const m = WP.byId[id] || WP.slugs[id];
   if (!g || !m || g.state === 'pre') return;
   const have = WP.hist[id];
-  if (have && Date.now() - have.at < (g.state === 'post' ? 30 * 60e3 : 55e3)) return;
+  // finished game: ask only for kickoff → last play, so the chart's detail goes to the game
+  const end = g.state === 'post' ? gameEndTime(g) : null;
+  if (have && have.end === end && Date.now() - have.at < (g.state === 'post' ? 30 * 60e3 : 55e3)) return;
   try {
-    const q = `slug=${encodeURIComponent(m.slug)}&start=${Math.round(g.date.getTime() / 1000)}${g.state === 'post' ? '&final=1' : ''}`;
+    const q = `slug=${encodeURIComponent(m.slug)}&start=${Math.round(g.date.getTime() / 1000)}`
+            + (g.state === 'post' ? '&final=1' : '') + (end ? `&end=${Math.round(end)}` : '');
     const r = await fetch('/api/wp/history?' + q, { cache: 'no-store' });
     if (!r.ok) { r.body?.cancel(); throw new Error('HTTP ' + r.status); }
     const pts = ((await r.json()).points || []).map(([t, v]) => [t, m.awayLong ? v : 1 - v]);
-    WP.hist[id] = { at: Date.now(), pts };
+    WP.hist[id] = { at: Date.now(), pts, end };
     if (id === detailId) renderDetail();
   } catch (e) { console.warn('win % history failed', e); }
+}
+
+/* When the last play happened (seconds), from the ESPN summary's play clock-on-the-wall
+   times. null if the summary isn't loaded for this game or has no times.          */
+function gameEndTime(g) {
+  if (!summary || String(summary.header?.id) !== String(g.id)) return null;
+  const drives = [...(summary.drives?.previous || []), summary.drives?.current].filter(Boolean);
+  let end = 0;
+  for (const d of drives) for (const p of d.plays || []) {
+    const t = Date.parse(p.wallclock || '') / 1000;
+    if (t > end) end = t;
+  }
+  return end || null;
+}
+
+/* Polymarket keeps trading after the final whistle (the winner drifts to ~99%),
+   so a finished game's history runs on until whenever it was fetched. Cut it at
+   the last play; if ESPN gave no play times, cut where the market settled.     */
+function wpTrimToFinal(g, pts) {
+  let end = gameEndTime(g);
+  if (end == null) {
+    let i = pts.length - 1;
+    while (i > 0 && (pts[i][1] >= 0.985 || pts[i][1] <= 0.015)) i--;
+    if (i === pts.length - 1) return pts;            // never settled: nothing to cut
+    end = pts[Math.min(i + 1, pts.length - 1)][0];   // first settled point
+  }
+  const kept = pts.filter(p => p[0] <= end);
+  if (!kept.length) return pts;
+  // carry the last price on to the final whistle so the line reaches FINAL
+  if (kept[kept.length - 1][0] < end) kept.push([end, kept[kept.length - 1][1]]);
+  return kept;
 }
 
 /* Win-probability chart: top edge = away team certain to win, bottom = home.
@@ -1705,9 +1740,11 @@ async function loadWpHistory() {
 function wpChartSVG(g) {
   const h = WP.hist[g.id];
   if (!h || h.pts.length < 2) return '';
-  const pts = h.pts.slice();
+  let pts = h.pts.slice();
   const live = WP.byId[g.id];
   if (g.state === 'in' && live?.away != null) pts.push([Date.now() / 1000, live.away]);
+  if (g.state === 'post') pts = wpTrimToFinal(g, pts);
+  if (pts.length < 2) return '';
 
   const X0 = 90, X1 = 1030, T = 8, B = 132;
   const t0 = pts[0][0], t1 = Math.max(pts[pts.length - 1][0], t0 + 60);

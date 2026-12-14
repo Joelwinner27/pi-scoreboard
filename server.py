@@ -387,8 +387,9 @@ def pm_games(lg):
     return {"at": time.time(), "games": out}
 
 
-def pm_history(slug, start):
-    """Win chance of the long team from kickoff to now, thinned to about 240 points."""
+def pm_history(slug, start, end=0):
+    """Win chance of the long team from kickoff to now (or to the final whistle, `end`,
+    for a finished game: the market keeps trading after it), thinned to about 240 points."""
     raw = pm_get("/v1/price-history?fidelity=1&fixedInterval=1&symbol=" + urllib.parse.quote(slug),
                  timeout=25).get("history") or []
     pts = []
@@ -402,7 +403,7 @@ def pm_history(slug, start):
         if 0 <= lp <= 1 and abs(lp + sp - 1) <= 0.05:     # skip placeholder prices like 0.96 / 0.96
             pts.append((t, lp))
     pts.sort()
-    game = [p for p in pts if p[0] > start]
+    game = [p for p in pts if p[0] > start and (not end or p[0] <= end)]
     before = [p for p in pts if p[0] <= start]
     if before:
         game.insert(0, (start, before[-1][1]))              # opening line at kickoff
@@ -486,12 +487,16 @@ class Handler(BaseHTTPRequestHandler):
                 start = float((q.get("start") or ["0"])[0])
             except ValueError:
                 start = 0
+            try:
+                end = float((q.get("end") or ["0"])[0])   # last play of a finished game
+            except ValueError:
+                end = 0
             if not PM_SLUG.match(slug):
                 return self.send_json({"error": "bad slug"}, 400)
             done = q.get("final") == ["1"]          # finished games never change, so keep them longer
             try:
-                self.send_json(pm_cached(f"hist:{slug}:{int(start)}", 1800 if done else 60,
-                                         lambda: pm_history(slug, start)))
+                self.send_json(pm_cached(f"hist:{slug}:{int(start)}:{int(end)}", 1800 if done else 60,
+                                         lambda: pm_history(slug, start, end)))
             except Exception as e:
                 self.send_json({"error": str(e)[:200]}, 502)
         else:
