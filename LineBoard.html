@@ -981,8 +981,13 @@ async function refresh() {
     let d = await fetchScoreboard();
 
     // Empty or much smaller than what we have? Ask for the week we're on by number.
+    // A feed that names a NEW week (or season type) with games in it is a real rollover,
+    // not a glitch: championship and bowl weeks are legitimately much smaller.
     const had = weekGames.length;
-    const looksWrong = x => x.events.length === 0 || (had >= 6 && x.events.length < had * 0.3);
+    const isNewWeek = x => x.events.length > 0 && weekNum != null &&
+      (x.week?.number !== weekNum || (x.season?.type ?? seasonType) !== seasonType);
+    const looksWrong = x => !isNewWeek(x) &&
+      (x.events.length === 0 || (had >= 6 && x.events.length < had * 0.3));
     if (looksWrong(d) && weekNum) {
       try {
         const d2 = await fetchScoreboard(`dates=${seasonYear}&seasontype=${seasonType}&week=${weekNum}`);
